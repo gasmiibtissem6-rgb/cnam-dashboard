@@ -28,7 +28,7 @@ pipeline {
                     node --version
                     npm --version
                     docker --version
-                    /opt/homebrew/bin/trivy --version
+                    trivy --version
                 '''
             }
         }
@@ -64,95 +64,82 @@ pipeline {
         }
 
         stage('Publish Artifact to Nexus') {
-    when {
-        expression {
-            env.GIT_BRANCH == 'origin/main' ||
-            env.GIT_BRANCH == 'main' ||
-            env.BRANCH_NAME == 'main'
+            when {
+                expression {
+                    env.GIT_BRANCH == 'origin/main' ||
+                    env.GIT_BRANCH == 'main' ||
+                    env.BRANCH_NAME == 'main'
+                }
+            }
+
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'nexus-credentials',
+                        usernameVariable: 'NEXUS_USER',
+                        passwordVariable: 'NEXUS_PASSWORD'
+                    )
+                ]) {
+                    sh '''
+                        set +x
+                        set -eu
+
+                        VERSION="1.0.${BUILD_NUMBER}"
+                        ARTIFACT="cnam-dashboard-${VERSION}.tar.gz"
+
+                        tar -czf "$ARTIFACT" -C dist .
+
+                        curl --fail --show-error --silent \
+                            --retry 3 \
+                            -u "$NEXUS_USER:$NEXUS_PASSWORD" \
+                            --upload-file "$ARTIFACT" \
+                            "http://localhost:8082/repository/cnam-releases/cnam-dashboard/${VERSION}/${ARTIFACT}"
+
+                        echo "Artefact publie dans Nexus : $ARTIFACT"
+                    '''
+                }
+            }
         }
-    }
-
-    steps {
-        withCredentials([
-            usernamePassword(
-                credentialsId: 'nexus-credentials',
-                usernameVariable: 'NEXUS_USER',
-                passwordVariable: 'NEXUS_PASSWORD'
-            )
-        ]) {
-            sh '''
-                set +x
-                set -eu
-
-                VERSION="1.0.${BUILD_NUMBER}"
-                ARTIFACT="cnam-dashboard-${VERSION}.tar.gz"
-
-                tar -czf "$ARTIFACT" -C dist .
-
-                curl --fail --show-error --silent \
-                    --retry 3 \
-                    -u "$NEXUS_USER:$NEXUS_PASSWORD" \
-                    --upload-file "$ARTIFACT" \
-                    "http://localhost:8082/repository/cnam-releases/cnam-dashboard/${VERSION}/${ARTIFACT}"
-
-                echo "Artefact CNAM publie dans Nexus : $ARTIFACT"
-            '''
-        }
-    }
-}
 
         stage('SonarQube Analysis') {
             steps {
                 script {
                     def scannerHome = tool 'SonarScanner'
 
+                    withCredentials([
+                        string(
+                            credentialsId: 'sonar-token-cnam',
+                            variable: 'SONAR_AUTH_TOKEN'
+                        )
+                    ]) {
+                        withSonarQubeEnv('SonarQube-CNAM') {
+                            withEnv(["SCANNER_HOME=${scannerHome}"]) {
+                                sh '''
+                                    set +x
+                                    set -eu
 
+                                    echo "Verification de SonarQube..."
 
-                        sh '''
-                            set +x
-                            set -eu
+                                    if [ -z "${SONAR_AUTH_TOKEN:-}" ]; then
+                                        echo "ERREUR : token SonarQube absent"
+                                        exit 1
+                                    fi
 
-                            echo "Verification de SonarQube..."
+                                    echo "Lancement de l'analyse SonarQube..."
 
-                            if [ -z "${SONAR_AUTH_TOKEN:-}" ]; then
-                                echo "ERREUR : SONAR_AUTH_TOKEN absent"
-                                exit 1
-                            fi
+                                    export SONAR_TOKEN="$SONAR_AUTH_TOKEN"
 
-                            HTTP_CODE=$(curl -sS \
-                                --connect-timeout 10 \
-                                --max-time 30 \
-                                -o /dev/null \
-                                -w "%{http_code}" \
-                                -u "$SONAR_AUTH_TOKEN:" \
-                                "http://localhost:9000/api/v2/analysis/version")
+                                    "$SCANNER_HOME/bin/sonar-scanner" \
+                                        -Dsonar.host.url=http://localhost:9000
 
-                            echo "Authentification SonarQube : HTTP $HTTP_CODE"
-
-                            if [ "$HTTP_CODE" != "200" ]; then
-                                echo "ERREUR : SonarQube indisponible ou authentification refusee"
-                                exit 1
-                            fi
-
-                            echo "Authentification SonarQube OK"
-                        '''
-
-                        withEnv(["SCANNER_HOME=${scannerHome}"]) {
-                            sh '''
-                                set +x
-                                set -eu
-
-                                export SONAR_TOKEN="$SONAR_AUTH_TOKEN"
-
-                                "$SCANNER_HOME/bin/sonar-scanner" \
-                                    -Dsonar.host.url=http://localhost:9000
-                            '''
-                                                                        } // withEnv
-                    } // withSonarQubeEnv
-                } // withCredentials
-            } // script
-        } // steps
-    } // stage SonarQube Analysis
+                                    echo "Analyse SonarQube terminee"
+                                '''
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         stage('Quality Gate') {
             steps {
@@ -226,7 +213,7 @@ pipeline {
 
                             echo "Analyse de securite Trivy..."
 
-                            /opt/homebrew/bin/trivy image \
+                            trivy image \
                                 --severity HIGH,CRITICAL \
                                 --exit-code 1 \
                                 "cnam-dashboard:$DOCKER_IMAGE_TAG"
@@ -299,50 +286,45 @@ pipeline {
 
                         echo "=== Verification Minikube ==="
 
-                        /opt/homebrew/bin/minikube status
+                        minikube status
 
                         echo "=== Preparation de l'image versionnee ==="
 
                         docker tag cnam-dashboard:main "$IMAGE"
 
-                        echo "=== Chargement de l'image dans Minikube ==="
+                        echo "=== Chargement dans Minikube ==="
 
-                        /opt/homebrew/bin/minikube image load "$IMAGE"
+                        minikube image load "$IMAGE"
 
-                        echo "=== Application des manifestes Kubernetes ==="
+                        echo "=== Application des manifestes ==="
 
-                        /opt/homebrew/bin/kubectl apply \
-                            -f k8s/deployment.yaml
+                        kubectl apply -f k8s/deployment.yaml
+                        kubectl apply -f k8s/service.yaml
 
-                        /opt/homebrew/bin/kubectl apply \
-                            -f k8s/service.yaml
+                        echo "=== Mise a jour de l'image ==="
 
-                        echo "=== Mise a jour de l'image Kubernetes ==="
-
-                        /opt/homebrew/bin/kubectl set image \
+                        kubectl set image \
                             deployment/cnam-dashboard \
                             cnam-dashboard="$IMAGE"
 
                         echo "=== Verification du rollout ==="
 
-                        /opt/homebrew/bin/kubectl rollout status \
+                        kubectl rollout status \
                             deployment/cnam-dashboard \
                             --timeout=180s
 
                         echo "=== Verification des Pods ==="
 
-                        /opt/homebrew/bin/kubectl get pods \
+                        kubectl get pods \
                             -l app=cnam-dashboard
 
                         echo "=== Verification du Deployment ==="
 
-                        /opt/homebrew/bin/kubectl get deployment \
-                            cnam-dashboard
+                        kubectl get deployment cnam-dashboard
 
                         echo "=== Verification du Service ==="
 
-                        /opt/homebrew/bin/kubectl get service \
-                            cnam-dashboard
+                        kubectl get service cnam-dashboard
 
                         echo "Deploiement Kubernetes termine"
                     '''
@@ -353,11 +335,11 @@ pipeline {
 
     post {
         success {
-            echo 'CNAM Dashboard : pipeline DevSecOps reussie.'
+            echo 'CNAM Dashboard : pipeline DevSecOps reussi.'
         }
 
         failure {
-            echo 'CNAM Dashboard : pipeline DevSecOps echouee.'
+            echo 'CNAM Dashboard : pipeline DevSecOps echoue.'
         }
 
         always {
