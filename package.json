@@ -1,7 +1,7 @@
 {
   "name": "vite_react_shadcn_ts",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,7 +13,8 @@
     "test:watch": "vitest",
     "test:unit": "vitest run --exclude \"**/*.integration.test.*\" --reporter=default --reporter=junit --outputFile.junit=reports/junit-unit.xml",
     "test:integration": "vitest run integration --reporter=default --reporter=junit --outputFile.junit=reports/junit-integration.xml",
-    "test:coverage": "vitest run --coverage --coverage.reporter=lcov --coverage.reporter=text-summary --coverage.include=\"src/**\" --coverage.exclude=\"src/components/ui/**\" --coverage.exclude=\"src/integrations/**\" --coverage.exclude=\"src/test/**\" --coverage.exclude=\"src/**/*.d.ts\""
+    "test:db": "vitest run --config vitest.db.config.ts --reporter=default --reporter=junit --outputFile.junit=reports/junit-db-integration.xml",
+    "test:coverage": "vitest run --coverage --coverage.reporter=lcov --coverage.reporter=text-summary --coverage.include=\"src/lib/**\" --coverage.include=\"src/hooks/useSessionTimeout.ts\" --coverage.include=\"src/components/auth/ProtectedRoute.tsx\" --coverage.thresholds.lines=60 --coverage.thresholds.statements=60"
   },
   "dependencies": {
     "@lovable.dev/cloud-auth-js": "^0.0.2",
@@ -74,6 +75,7 @@
     "@testing-library/jest-dom": "^6.6.0",
     "@testing-library/react": "^16.0.0",
     "@types/node": "^22.16.5",
+    "@types/pg": "^8.23.1",
     "@types/react": "^18.3.23",
     "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react-swc": "^3.11.0",
@@ -85,6 +87,7 @@
     "globals": "^15.15.0",
     "jsdom": "^20.0.3",
     "lovable-tagger": "^1.1.13",
+    "pg": "^8.23.1",
     "postcss": "^8.5.6",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.8.3",

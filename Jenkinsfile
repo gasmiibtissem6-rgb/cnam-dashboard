@@ -1,3 +1,23 @@
+// CNAM Dashboard - pipeline DevSecOps
+//
+// Ordre : checkout -> secrets -> lint/types -> tests unitaires -> tests d'integration
+//         -> couverture -> build -> SonarQube + Quality Gate -> OWASP Dependency-Check
+//         -> packaging + Nexus -> images Docker + Trivy -> registre
+//         -> deploiement Minikube -> smoke tests (rollback automatique si echec)
+//
+// Toute etape en echec arrete le pipeline : aucune etape aval n'est executee.
+//
+// Credentials Jenkins utilises (jamais affiches : set +x) :
+//   nexus-credentials              username/password  Nexus
+//   dockerhub-credentials          username/password  registre Docker Hub
+//   cnam-supabase-publishable-key  secret text        cle publique Supabase
+//   cnam-db-password               secret text        mot de passe PostgreSQL (Minikube)
+//   nvd-api-key                    secret text        cle API NVD (Dependency-Check)
+//   serveur SonarQube 'SonarQube-CNAM'
+
+def isMainBranch() {
+    return env.BRANCH_NAME == 'main' || env.GIT_BRANCH == 'main' || env.GIT_BRANCH == 'origin/main'
+}
 
 pipeline {
     agent {
@@ -7,10 +27,15 @@ pipeline {
     options {
         timestamps()
         disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
     }
 
     environment {
         PATH = "/opt/homebrew/bin:${env.PATH}"
+        NEXUS_URL = 'http://localhost:8082'
+        SONAR_URL = 'http://localhost:9000'
+        APP_IMAGE = 'cnam-dashboard'
+        DB_IMAGE = 'cnam-db'
     }
 
     stages {
@@ -18,6 +43,14 @@ pipeline {
         stage('Checkout') {
             steps {
                 checkout scm
+                script {
+                    def pkgVersion = sh(script: "node -p \"require('./package.json').version\"", returnStdout: true).trim()
+                    env.APP_VERSION = isMainBranch() ? "${pkgVersion}-${env.BUILD_NUMBER}" : "${pkgVersion}-SNAPSHOT-${env.BUILD_NUMBER}"
+                    env.NEXUS_REPO = isMainBranch() ? 'cnam-releases' : 'cnam-snapshots'
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.APP_VERSION}"
+                    echo "Version : ${env.APP_VERSION} -> depot Nexus ${env.NEXUS_REPO}"
+                }
+                sh 'mkdir -p reports'
             }
         }
 
@@ -28,7 +61,9 @@ pipeline {
                     node --version
                     npm --version
                     docker --version
-                    /opt/homebrew/bin/trivy --version
+                    trivy --version
+                    gitleaks version
+                    dependency-check --version
                 '''
             }
         }
@@ -36,6 +71,17 @@ pipeline {
         stage('Install Dependencies') {
             steps {
                 sh 'npm ci'
+            }
+        }
+
+        stage('Secrets Scan - gitleaks') {
+            steps {
+                sh '''
+                    set -eu
+                    gitleaks detect --source . --config .gitleaks.toml --redact \
+                        --report-format json --report-path reports/gitleaks.json \
+                        --exit-code 1
+                '''
             }
         }
 
@@ -51,9 +97,42 @@ pipeline {
             }
         }
 
-        stage('Tests') {
+        stage('Unit Tests') {
             steps {
-                sh 'npm test -- --run'
+                sh 'npm run test:unit'
+            }
+        }
+
+        stage('Integration Tests - UI') {
+            steps {
+                sh 'npm run test:integration'
+            }
+        }
+
+        stage('Integration Tests - Database') {
+            steps {
+                sh '''
+                    set -eu
+                    docker rm -f cnam-pg-test 2>/dev/null || true
+                    docker run -d --name cnam-pg-test -e POSTGRES_PASSWORD=test -p 55432:5432 postgres:15-alpine
+                    for i in $(seq 1 30); do
+                        docker exec cnam-pg-test pg_isready -U postgres -h 127.0.0.1 && break
+                        sleep 1
+                    done
+                    DATABASE_URL=postgres://postgres:test@localhost:55432/postgres npm run test:db
+                '''
+            }
+            post {
+                always {
+                    sh 'docker rm -f cnam-pg-test || true'
+                }
+            }
+        }
+
+        stage('Coverage') {
+            steps {
+                // Echoue si la couverture de la logique metier passe sous 60 %
+                sh 'npm run test:coverage'
             }
         }
 
@@ -63,89 +142,23 @@ pipeline {
             }
         }
 
-        stage('Publish Artifact to Nexus') {
-    when {
-        expression {
-            env.GIT_BRANCH == 'origin/main' ||
-            env.GIT_BRANCH == 'main' ||
-            env.BRANCH_NAME == 'main'
-        }
-    }
-
-    steps {
-        withCredentials([
-            usernamePassword(
-                credentialsId: 'nexus-credentials',
-                usernameVariable: 'NEXUS_USER',
-                passwordVariable: 'NEXUS_PASSWORD'
-            )
-        ]) {
-            sh '''
-                set +x
-                set -eu
-
-                VERSION="1.0.${BUILD_NUMBER}"
-                ARTIFACT="cnam-dashboard-${VERSION}.tar.gz"
-
-                tar -czf "$ARTIFACT" -C dist .
-
-                curl --fail --show-error --silent \
-                    --retry 3 \
-                    -u "$NEXUS_USER:$NEXUS_PASSWORD" \
-                    --upload-file "$ARTIFACT" \
-                    "http://localhost:8082/repository/cnam-releases/cnam-dashboard/${VERSION}/${ARTIFACT}"
-
-                echo "Artefact CNAM publie dans Nexus : $ARTIFACT"
-            '''
-        }
-    }
-}
-
         stage('SonarQube Analysis') {
             steps {
                 script {
                     def scannerHome = tool 'SonarScanner'
-
                     withSonarQubeEnv('SonarQube-CNAM') {
-
-                        sh '''
-                            set +x
-                            set -eu
-
-                            echo "Verification de SonarQube..."
-
-                            if [ -z "${SONAR_AUTH_TOKEN:-}" ]; then
-                                echo "ERREUR : SONAR_AUTH_TOKEN absent"
-                                exit 1
-                            fi
-
-                            HTTP_CODE=$(curl -sS \
-                                --connect-timeout 10 \
-                                --max-time 30 \
-                                -o /dev/null \
-                                -w "%{http_code}" \
-                                -u "$SONAR_AUTH_TOKEN:" \
-                                "http://localhost:9000/api/v2/analysis/version")
-
-                            echo "Authentification SonarQube : HTTP $HTTP_CODE"
-
-                            if [ "$HTTP_CODE" != "200" ]; then
-                                echo "ERREUR : SonarQube indisponible ou authentification refusee"
-                                exit 1
-                            fi
-
-                            echo "Authentification SonarQube OK"
-                        '''
-
                         withEnv(["SCANNER_HOME=${scannerHome}"]) {
                             sh '''
                                 set +x
                                 set -eu
-
+                                if [ -z "${SONAR_AUTH_TOKEN:-}" ]; then
+                                    echo "ERREUR : SONAR_AUTH_TOKEN absent"
+                                    exit 1
+                                fi
                                 export SONAR_TOKEN="$SONAR_AUTH_TOKEN"
-
                                 "$SCANNER_HOME/bin/sonar-scanner" \
-                                    -Dsonar.host.url=http://localhost:9000
+                                    -Dsonar.host.url="$SONAR_URL" \
+                                    -Dsonar.projectVersion="$APP_VERSION"
                             '''
                         }
                     }
@@ -161,205 +174,218 @@ pipeline {
             }
         }
 
-        stage('Docker Build') {
+        stage('Dependency Scan - OWASP') {
             steps {
-                withCredentials([
-                    string(
-                        credentialsId: 'cnam-supabase-url',
-                        variable: 'VITE_SUPABASE_URL'
-                    ),
-                    string(
-                        credentialsId: 'cnam-supabase-publishable-key',
-                        variable: 'VITE_SUPABASE_PUBLISHABLE_KEY'
-                    )
-                ]) {
-                    script {
-                        def isMain = (
-                            env.GIT_BRANCH == 'origin/main' ||
-                            env.GIT_BRANCH == 'main' ||
-                            env.BRANCH_NAME == 'main'
-                        )
-
-                        def imageTag = isMain ? 'main' : 'dev'
-
-                        withEnv(["DOCKER_IMAGE_TAG=${imageTag}"]) {
-                            sh '''
-                                set +x
-                                set -eu
-
-                                if [ -z "${VITE_SUPABASE_URL:-}" ] || \
-                                   [ -z "${VITE_SUPABASE_PUBLISHABLE_KEY:-}" ]; then
-                                    echo "ERREUR : variables Supabase manquantes"
-                                    exit 1
-                                fi
-
-                                echo "Construction de l'image Docker..."
-
-                                docker build \
-                                   
-                                    -t "cnam-dashboard:$DOCKER_IMAGE_TAG" .
-
-                                echo "Image Docker construite"
-                            '''
-                        }
-                    }
+                withCredentials([string(credentialsId: 'nvd-api-key', variable: 'NVD_API_KEY')]) {
+                    sh '''
+                        set +x
+                        set -eu
+                        # Bloque sur CVSS >= 7 (HIGH/CRITICAL) dans les dependances de production.
+                        # Les dependances de developpement (vitest, vite, eslint...) ne sont pas
+                        # livrees dans l'image : voir docs/security/README.md.
+                        dependency-check \
+                            --project "CNAM Dashboard" \
+                            --scan . \
+                            --exclude "**/node_modules/**" \
+                            --exclude "**/dist/**" \
+                            --exclude "**/coverage/**" \
+                            --nvdApiKey "$NVD_API_KEY" \
+                            --nodeAuditSkipDevDependencies \
+                            --nodePackageSkipDevDependencies \
+                            --disableYarnAudit \
+                            --disablePnpmAudit \
+                            --failOnCVSS 7 \
+                            --format HTML --format JUNIT --format JSON \
+                            --out reports/dependency-check
+                    '''
                 }
             }
         }
 
-        stage('Security Scan - Trivy') {
+        stage('Package & Publish to Nexus') {
             steps {
-                script {
-                    def isMain = (
-                        env.GIT_BRANCH == 'origin/main' ||
-                        env.GIT_BRANCH == 'main' ||
-                        env.BRANCH_NAME == 'main'
-                    )
+                withCredentials([usernamePassword(
+                    credentialsId: 'nexus-credentials',
+                    usernameVariable: 'NEXUS_USER',
+                    passwordVariable: 'NEXUS_PASSWORD'
+                )]) {
+                    sh '''
+                        set +x
+                        set -eu
+                        ARTIFACT="cnam-dashboard-${APP_VERSION}.tar.gz"
+                        tar -czf "$ARTIFACT" -C dist .
+                        shasum -a 256 "$ARTIFACT" > "$ARTIFACT.sha256"
 
-                    def imageTag = isMain ? 'main' : 'dev'
+                        for FILE in "$ARTIFACT" "$ARTIFACT.sha256"; do
+                            curl --fail --show-error --silent --retry 3 \
+                                -u "$NEXUS_USER:$NEXUS_PASSWORD" \
+                                --upload-file "$FILE" \
+                                "$NEXUS_URL/repository/$NEXUS_REPO/cnam-dashboard/$APP_VERSION/$FILE"
+                        done
 
-                    withEnv(["DOCKER_IMAGE_TAG=${imageTag}"]) {
+                        echo "Publie : $NEXUS_URL/repository/$NEXUS_REPO/cnam-dashboard/$APP_VERSION/$ARTIFACT"
+                    '''
+                }
+                archiveArtifacts artifacts: 'cnam-dashboard-*.tar.gz*', fingerprint: true
+            }
+        }
+
+        stage('Docker Build') {
+            steps {
+                sh '''
+                    set -eu
+                    docker build -t "$APP_IMAGE:$APP_VERSION" .
+                    docker build -f docker/db/Dockerfile -t "$DB_IMAGE:$APP_VERSION" .
+                '''
+            }
+        }
+
+        stage('Image Scan - Trivy') {
+            steps {
+                sh '''
+                    set -eu
+                    for IMAGE in "$APP_IMAGE" "$DB_IMAGE"; do
+                        trivy image --severity HIGH,CRITICAL --ignorefile .trivyignore \
+                            --format json --output "reports/trivy-$IMAGE.json" \
+                            "$IMAGE:$APP_VERSION"
+                        trivy image --severity HIGH,CRITICAL --ignorefile .trivyignore \
+                            --exit-code 1 \
+                            "$IMAGE:$APP_VERSION"
+                    done
+                '''
+            }
+        }
+
+        stage('Push to Registry') {
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'dockerhub-credentials',
+                    usernameVariable: 'DOCKER_USER',
+                    passwordVariable: 'DOCKER_PASS'
+                )]) {
+                    sh '''
+                        set +x
+                        set -eu
+                        echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
+
+                        for IMAGE in "$APP_IMAGE" "$DB_IMAGE"; do
+                            docker tag "$IMAGE:$APP_VERSION" "$DOCKER_USER/$IMAGE:$APP_VERSION"
+                            docker push "$DOCKER_USER/$IMAGE:$APP_VERSION"
+                        done
+
+                        if [ "$NEXUS_REPO" = "cnam-releases" ]; then
+                            for IMAGE in "$APP_IMAGE" "$DB_IMAGE"; do
+                                docker tag "$IMAGE:$APP_VERSION" "$DOCKER_USER/$IMAGE:latest"
+                                docker push "$DOCKER_USER/$IMAGE:latest"
+                            done
+                        fi
+                    '''
+                }
+            }
+            post {
+                always {
+                    sh 'docker logout || true'
+                }
+            }
+        }
+
+        stage('Deploy Kubernetes') {
+            when {
+                expression { isMainBranch() }
+            }
+            steps {
+                timeout(time: 10, unit: 'MINUTES') {
+                    withCredentials([
+                        string(credentialsId: 'cnam-supabase-publishable-key', variable: 'SUPABASE_PUBLISHABLE_KEY'),
+                        string(credentialsId: 'cnam-db-password', variable: 'POSTGRES_PASSWORD')
+                    ]) {
                         sh '''
+                            set +x
                             set -eu
+                            minikube status
 
-                            echo "Analyse de securite Trivy..."
+                            # Images versionnees chargees dans Minikube (imagePullPolicy: Never)
+                            docker tag "$APP_IMAGE:$APP_VERSION" "$APP_IMAGE:main"
+                            docker tag "$DB_IMAGE:$APP_VERSION" "$DB_IMAGE:1.0.0"
+                            minikube image load "$APP_IMAGE:$APP_VERSION"
+                            minikube image load "$APP_IMAGE:main"
+                            minikube image load "$DB_IMAGE:1.0.0"
 
-                            /opt/homebrew/bin/trivy image \
-                                --severity HIGH,CRITICAL \
-                                --exit-code 1 \
-                                "cnam-dashboard:$DOCKER_IMAGE_TAG"
+                            # Secrets crees depuis les credentials Jenkins (jamais dans Git)
+                            kubectl create secret generic cnam-dashboard-secret \
+                                --from-literal=SUPABASE_PUBLISHABLE_KEY="$SUPABASE_PUBLISHABLE_KEY" \
+                                --dry-run=client -o yaml | kubectl apply -f -
+                            kubectl create secret generic cnam-db-secret \
+                                --from-literal=POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+                                --dry-run=client -o yaml | kubectl apply -f -
 
-                            echo "Analyse Trivy reussie"
+                            # Manifests : ConfigMap, Deployment, Service, StatefulSet PostgreSQL
+                            kubectl apply -f k8s/
+
+                            kubectl rollout status statefulset/cnam-db --timeout=180s
+
+                            kubectl set image deployment/cnam-dashboard \
+                                cnam-dashboard="$APP_IMAGE:$APP_VERSION"
+                            kubectl annotate deployment/cnam-dashboard \
+                                kubernetes.io/change-cause="Jenkins build $APP_VERSION" --overwrite
+                            kubectl rollout status deployment/cnam-dashboard --timeout=180s
+
+                            kubectl get pods,svc,statefulset,pvc -o wide
                         '''
                     }
                 }
             }
         }
 
-        stage('Deploy Docker') {
+        stage('Smoke Tests') {
             when {
-                expression {
-                    env.GIT_BRANCH == 'origin/main' ||
-                    env.GIT_BRANCH == 'main' ||
-                    env.BRANCH_NAME == 'main'
-                }
+                expression { isMainBranch() }
             }
-
             steps {
                 sh '''
                     set -eu
+                    kubectl port-forward svc/cnam-dashboard 18080:80 > /dev/null 2>&1 &
+                    PF_PID=$!
+                    trap 'kill $PF_PID 2>/dev/null || true' EXIT
+                    sleep 3
+                    URL="http://127.0.0.1:18080"
 
-                    echo "Deploiement Docker..."
+                    echo "1. Sante de l'application"
+                    curl -fsS --max-time 5 "$URL/healthz" | grep -q "ok"
 
-                    docker rm -f cnam-dashboard-app 2>/dev/null || true
+                    echo "2. Configuration externe injectee (ConfigMap/Secret)"
+                    curl -fsS --max-time 5 "$URL/env.js" | grep -q "SUPABASE_URL"
 
-                    docker run -d \
-                        --name cnam-dashboard-app \
-                        -p 3000:80 \
-                        --restart unless-stopped \
-                        cnam-dashboard:main
+                    echo "3. Application servie"
+                    curl -fsS --max-time 5 "$URL/" | grep -q '<div id="root">'
 
-                    echo "Verification HTTP Docker..."
+                    echo "4. Base de donnees : schema metier present"
+                    TABLES=$(kubectl exec cnam-db-0 -- psql -U postgres -d cnam -tAc \
+                        "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('reimbursements','insured_members','health_providers')")
+                    [ "$TABLES" = "3" ]
 
-                    for i in 1 2 3 4 5; do
-                        if curl -fsS \
-                            --max-time 5 \
-                            http://localhost:3000/ \
-                            -o /dev/null; then
-                            echo "Application Docker accessible"
-                            exit 0
-                        fi
-
-                        sleep 3
-                    done
-
-                    echo "ERREUR : application Docker inaccessible"
-                    exit 1
+                    echo "Smoke tests OK" | tee reports/smoke-tests.txt
                 '''
             }
-        }
-
-        stage('Deploy Kubernetes') {
-            when {
-                expression {
-                    env.GIT_BRANCH == 'origin/main' ||
-                    env.GIT_BRANCH == 'main' ||
-                    env.BRANCH_NAME == 'main'
-                }
-            }
-
-            steps {
-                timeout(time: 10, unit: 'MINUTES') {
-                    sh '''
-                        set -eu
-
-                        IMAGE="cnam-dashboard:main-${BUILD_NUMBER}"
-
-                        echo "=== Verification Minikube ==="
-
-                        /opt/homebrew/bin/minikube status
-
-                        echo "=== Preparation de l'image versionnee ==="
-
-                        docker tag cnam-dashboard:main "$IMAGE"
-
-                        echo "=== Chargement de l'image dans Minikube ==="
-
-                        /opt/homebrew/bin/minikube image load "$IMAGE"
-
-                        echo "=== Application des manifestes Kubernetes ==="
-
-                        /opt/homebrew/bin/kubectl apply \
-                            -f k8s/deployment.yaml
-
-                        /opt/homebrew/bin/kubectl apply \
-                            -f k8s/service.yaml
-
-                        echo "=== Mise a jour de l'image Kubernetes ==="
-
-                        /opt/homebrew/bin/kubectl set image \
-                            deployment/cnam-dashboard \
-                            cnam-dashboard="$IMAGE"
-
-                        echo "=== Verification du rollout ==="
-
-                        /opt/homebrew/bin/kubectl rollout status \
-                            deployment/cnam-dashboard \
-                            --timeout=180s
-
-                        echo "=== Verification des Pods ==="
-
-                        /opt/homebrew/bin/kubectl get pods \
-                            -l app=cnam-dashboard
-
-                        echo "=== Verification du Deployment ==="
-
-                        /opt/homebrew/bin/kubectl get deployment \
-                            cnam-dashboard
-
-                        echo "=== Verification du Service ==="
-
-                        /opt/homebrew/bin/kubectl get service \
-                            cnam-dashboard
-
-                        echo "Deploiement Kubernetes termine"
-                    '''
+            post {
+                failure {
+                    echo 'Smoke tests en echec : retour a la version precedente'
+                    sh 'kubectl rollout undo deployment/cnam-dashboard && kubectl rollout status deployment/cnam-dashboard --timeout=180s || true'
                 }
             }
         }
     }
 
     post {
-        success {
-            echo 'CNAM Dashboard : pipeline DevSecOps reussie.'
-        }
-
-        failure {
-            echo 'CNAM Dashboard : pipeline DevSecOps echouee.'
-        }
-
         always {
-            echo 'Execution du pipeline terminee.'
+            junit allowEmptyResults: true, testResults: 'reports/*.xml, reports/dependency-check/*junit*.xml'
+            archiveArtifacts allowEmptyArchive: true, artifacts: 'reports/**, coverage/lcov.info'
+        }
+        success {
+            echo "CNAM Dashboard ${env.APP_VERSION} : pipeline DevSecOps reussi."
+        }
+        failure {
+            echo "CNAM Dashboard ${env.APP_VERSION} : pipeline en echec, aucune etape aval executee."
         }
     }
 }
