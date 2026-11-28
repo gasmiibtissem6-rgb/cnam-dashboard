@@ -218,12 +218,52 @@ pipeline {
         }
 
         stage('Quality Gate') {
-            steps {
-                timeout(time: 10, unit: 'MINUTES') {
-                    waitForQualityGate abortPipeline: true
-                }
-            }
+    steps {
+        withCredentials([
+            string(
+                credentialsId: 'sonar-token-cnam',
+                variable: 'SONAR_AUTH_TOKEN'
+            )
+        ]) {
+            sh '''
+                set +x
+                set -eu
+
+                echo "Verification du Quality Gate SonarQube..."
+
+                for i in $(seq 1 60); do
+                    STATUS=$(curl -fsS --max-time 10 \
+                        -u "$SONAR_AUTH_TOKEN:" \
+                        "http://localhost:9000/api/qualitygates/project_status?projectKey=CNAM-Dashboard" \
+                        | node -e "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>console.log(JSON.parse(s).projectStatus.status))")
+
+                    echo "Quality Gate: $STATUS"
+
+                    case "$STATUS" in
+                        OK)
+                            echo "Quality Gate PASSED"
+                            exit 0
+                            ;;
+                        ERROR|WARN)
+                            echo "Quality Gate non valide: $STATUS"
+                            exit 1
+                            ;;
+                        NONE)
+                            sleep 5
+                            ;;
+                        *)
+                            echo "Statut inattendu: $STATUS"
+                            exit 1
+                            ;;
+                    esac
+                done
+
+                echo "Timeout Quality Gate"
+                exit 1
+            '''
         }
+    }
+}
 
         stage('Dependency Scan - OWASP') {
             steps {
