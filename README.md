@@ -8,7 +8,7 @@ Jenkins → SonarQube → Nexus → Docker/Trivy → Kubernetes (Minikube) → P
 | Couche | Technologie |
 |---|---|
 | Front-end | React 18, TypeScript, Vite, Tailwind, shadcn/ui |
-| Back-end / BD | Supabase (PostgreSQL, Auth, Edge Functions, RLS) |
+| Back-end / BD | Supabase (PostgreSQL, Auth, Edge Functions, RLS) ; PostgreSQL `cnam-db` dans le cluster (même schéma) |
 | Tests | Vitest, Testing Library (rapports JUnit + couverture lcov) |
 | Conteneur | Docker multi-stage → `nginx:1.27-alpine` |
 | CI/CD | Jenkins (Jenkinsfile déclaratif), GitHub Actions (contrôle des PR) |
@@ -23,10 +23,13 @@ Jenkins → SonarQube → Nexus → Docker/Trivy → Kubernetes (Minikube) → P
 Jenkinsfile                 Pipeline CI/CD
 Dockerfile, nginx.conf      Image de production
 docker/40-runtime-env.sh    Génère /env.js au démarrage (configuration externe)
-docker-compose.yml          Exécution locale
+docker/db/Dockerfile        Image PostgreSQL avec le schéma (supabase/migrations)
+docker-compose.yml          Exécution locale (application + base)
+.trivyignore                Exceptions Trivy justifiées (procédure dans docs/security)
 k8s/                        Manifests Kubernetes (k8s/examples = modèles, non appliqués)
 monitoring/                 ServiceMonitor, règles d'alerte, dashboard Grafana
-src/test/                   Tests unitaires et d'intégration
+src/test/                   Tests unitaires et d'intégration UI
+tests/db/                   Tests d'intégration base de données
 docs/RUNBOOK.md             Installation, exploitation, diagnostic, rollback
 docs/security/              Rapports npm audit et risques acceptés
 ```
@@ -55,8 +58,15 @@ Voir [docs/RUNBOOK.md](docs/RUNBOOK.md).
 | Commande | Rôle | Rapport |
 |---|---|---|
 | `npm run test:unit` | Tests unitaires | `reports/junit-unit.xml` |
-| `npm run test:integration` | Tests d'intégration | `reports/junit-integration.xml` |
-| `npm run test:coverage` | Couverture | `coverage/lcov.info` |
+| `npm run test:integration` | Tests d'intégration UI (routes protégées) | `reports/junit-integration.xml` |
+| `npm run test:db` | Tests d'intégration base de données (PostgreSQL + migrations, RLS) — nécessite `DATABASE_URL` | `reports/junit-db-integration.xml` |
+| `npm run test:coverage` | Couverture de la logique métier (seuil bloquant 60 %) | `coverage/lcov.info` |
+
+Tests base de données en local :
+```bash
+docker run -d --name cnam-pg-test -e POSTGRES_PASSWORD=test -p 55432:5432 postgres:15-alpine
+DATABASE_URL=postgres://postgres:test@localhost:55432/postgres npm run test:db
+```
 
 ## Configuration
 
@@ -66,11 +76,13 @@ Aucune valeur n'est figée dans l'image : la même image sert tous les environne
 |---|---|---|
 | `SUPABASE_URL` | ConfigMap `cnam-dashboard-config` | Non |
 | `SUPABASE_PUBLISHABLE_KEY` | Secret `cnam-dashboard-secret` | Oui (jamais commitée) |
+| `POSTGRES_PASSWORD` | Secret `cnam-db-secret` | Oui (jamais commité) |
 
 ## Stratégie Git
 
 `feature/*` ou `fix/*` → PR vers `develop` → PR `develop` → `main`.
 Le déploiement Kubernetes n'est déclenché que depuis `main`.
+Versions : `main` → `1.0.0-<build>` (Nexus `cnam-releases`), autres branches → `1.0.0-SNAPSHOT-<build>` (Nexus `cnam-snapshots`). Les livraisons figées sont taguées (`v1.0.0`).
 
 ## Documentation
 

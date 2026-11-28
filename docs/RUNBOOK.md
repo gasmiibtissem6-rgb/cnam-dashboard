@@ -13,15 +13,28 @@
 | SonarQube | `http://localhost:9000` | Qualité |
 | Nexus | `http://localhost:8082` | Artéfacts |
 | Trivy | 0.5x | Scan d'image |
+| gitleaks | 8.x | Détection de secrets |
+| OWASP Dependency-Check | 10.x+ | Scan des dépendances |
+
+Installation sur le Mac Jenkins : `brew install trivy gitleaks dependency-check helm minikube kubectl`.
 
 ### Credentials Jenkins (Manage Jenkins → Credentials)
 
 | ID | Type | Usage |
 |---|---|---|
-| `nexus-credentials` | Username/password | Publication Nexus |
-| `cnam-supabase-url` | Secret text | Smoke tests / compose |
+| `nexus-credentials` | Username/password | Publication Nexus (`cnam-releases`, `cnam-snapshots`) |
+| `dockerhub-credentials` | Username/password (token Docker Hub) | Publication des images |
 | `cnam-supabase-publishable-key` | Secret text | Création du Secret Kubernetes |
+| `cnam-db-password` | Secret text | Secret Kubernetes de la base PostgreSQL |
+| `nvd-api-key` | Secret text | OWASP Dependency-Check (clé gratuite sur nvd.nist.gov) |
 | Serveur `SonarQube-CNAM` | Token Sonar | Analyse + Quality Gate |
+
+### Dépôts Nexus (type *raw hosted*)
+
+| Dépôt | Contenu |
+|---|---|
+| `cnam-releases` | Builds de `main` : `1.0.0-<build>` |
+| `cnam-snapshots` | Autres branches : `1.0.0-SNAPSHOT-<build>` |
 
 ## 2. Installation initiale (une seule fois)
 
@@ -29,10 +42,12 @@
 minikube start --cpus=4 --memory=6g
 ```
 
-Secret applicatif (jamais dans Git) :
+Secrets (jamais dans Git ; Jenkins les recrée à chaque déploiement depuis ses credentials) :
 ```bash
 kubectl create secret generic cnam-dashboard-secret \
   --from-literal=SUPABASE_PUBLISHABLE_KEY='<clé>'
+kubectl create secret generic cnam-db-secret \
+  --from-literal=POSTGRES_PASSWORD='<mot de passe>'
 ```
 
 Supervision :
@@ -51,7 +66,9 @@ Manuel :
 ```bash
 eval $(minikube docker-env)
 docker build -t cnam-dashboard:main .
+docker build -f docker/db/Dockerfile -t cnam-db:1.0.0 .
 kubectl apply -f k8s/
+kubectl rollout status statefulset/cnam-db --timeout=180s
 kubectl rollout status deployment/cnam-dashboard --timeout=180s
 minikube service cnam-dashboard --url
 ```
@@ -63,12 +80,14 @@ URL=$(minikube service cnam-dashboard --url | head -1)
 curl -fsS "$URL/healthz"                       # 1. santé : "ok"
 curl -fsS "$URL/env.js" | grep SUPABASE_URL     # 2. configuration injectée
 curl -fsS "$URL/" | grep -q '<div id="root">'   # 3. application servie
+kubectl exec cnam-db-0 -- psql -U postgres -d cnam -c '\dt'   # 4. schéma BD présent
 ```
 
 État attendu :
 ```bash
 kubectl get pods -l app=cnam-dashboard    # 2 pods, 2/2 Running
 kubectl get svc cnam-dashboard            # NodePort 30080
+kubectl get statefulset,pvc               # cnam-db 1/1, PVC data-cnam-db-0 Bound
 ```
 
 ## 5. Retour arrière (rollback)
@@ -91,6 +110,8 @@ Rollback Docker Compose : `docker tag cnam-dashboard:main-<N> cnam-dashboard:loc
 | Pod `CrashLoopBackOff` | `kubectl logs <pod> -c cnam-dashboard` | `SUPABASE_URL is required` → ConfigMap/Secret absent |
 | Pod `CreateContainerConfigError` | `kubectl describe pod <pod>` | Secret `cnam-dashboard-secret` non créé |
 | Pod `ErrImageNeverPull` | `minikube image ls \| grep cnam` | Image non chargée dans Minikube |
+| `cnam-db-0` en `Pending` | `kubectl describe pvc data-cnam-db-0` | Pas de StorageClass : `minikube addons enable storage-provisioner` |
+| `cnam-db-0` `CreateContainerConfigError` | `kubectl describe pod cnam-db-0` | Secret `cnam-db-secret` non créé |
 | Pod `1/2 Ready` | `kubectl logs <pod> -c nginx-exporter` | `stub_status` inaccessible |
 | Page blanche | Console navigateur, `curl $URL/env.js` | Mauvaise valeur Supabase |
 | Cible Prometheus absente | `kubectl get servicemonitor -n monitoring` | Label `release: monitoring` manquant |
@@ -108,7 +129,13 @@ kubectl get secret -n monitoring monitoring-grafana -o jsonpath="{.data.admin-pa
 
 - Code, manifests, configuration : Git.
 - Artéfacts : Nexus (`cnam-releases`), images versionnées `main-<BUILD_NUMBER>`.
-- Données : base Supabase hébergée (sauvegardes quotidiennes Supabase) ; schéma reproductible via `supabase/migrations/`.
+- Données de production : base Supabase hébergée (sauvegardes quotidiennes Supabase).
+- Base du cluster (`cnam-db`) : volume persistant `data-cnam-db-0`. Sauvegarde / restauration :
+  ```bash
+  kubectl exec cnam-db-0 -- pg_dump -U postgres -d cnam > backup-$(date +%F).sql
+  kubectl exec -i cnam-db-0 -- psql -U postgres -d cnam < backup-AAAA-MM-JJ.sql
+  ```
+- Schéma reproductible à l'identique via `supabase/migrations/` (image `docker/db/Dockerfile`).
 - Dashboard Grafana : `monitoring/grafana-dashboard.json` (réimport : Grafana → Dashboards → Import).
 
 ## 8. Supervision et alertes
@@ -120,7 +147,7 @@ kubectl get secret -n monitoring monitoring-grafana -o jsonpath="{.data.admin-pa
 
 ## 9. Limites connues
 
-- La base de données est le service Supabase hébergé, pas un pod du cluster.
-- Images chargées localement dans Minikube (`imagePullPolicy: Never`) ; pas encore de registre distant.
+- Le front-end utilise l'API Supabase hébergée (authentification, Edge Functions, stockage). La base `cnam-db` du cluster porte le même schéma (mêmes migrations) mais n'est pas interrogée directement par le navigateur.
+- Minikube utilise les images chargées localement (`imagePullPolicy: Never`) ; les mêmes images versionnées sont publiées sur Docker Hub.
 - Vulnérabilités résiduelles limitées aux dépendances de développement (voir `docs/security/README.md`).
 - Jenkins, SonarQube, Nexus et Minikube tournent sur un seul poste (pas de haute disponibilité).

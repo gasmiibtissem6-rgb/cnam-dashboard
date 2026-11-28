@@ -31,7 +31,8 @@ Corrections effectuées :
 |---|---|
 | SonarQube | Quality Gate en échec → `abortPipeline: true` |
 | OWASP Dependency-Check | CVSS ≥ 7 sur dépendances de production (`--failOnCVSS 7`, dev exclues) |
-| Trivy | `--severity HIGH,CRITICAL --exit-code 1` sur l'image |
+| Trivy | `--severity HIGH,CRITICAL --exit-code 1` sur les images `cnam-dashboard` et `cnam-db`, exceptions dans `.trivyignore` |
+| Couverture | Échec si < 60 % sur la logique métier (`--coverage.thresholds.lines=60`) |
 | gitleaks | Tout secret détecté |
 
 Procédure d'exception : une vulnérabilité ne peut être ignorée (`.trivyignore` / suppression Dependency-Check) qu'avec l'identifiant CVE, la justification et la date de revue, validées par un second membre de l'équipe via PR.
