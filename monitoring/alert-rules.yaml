@@ -1,0 +1,28 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cnam-dashboard-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: cnam-dashboard
+      rules:
+        - alert: CnamDashboardDown
+          expr: kube_deployment_status_replicas_available{deployment="cnam-dashboard"} < 1
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "CNAM Dashboard indisponible"
+            description: "Aucun pod cnam-dashboard disponible depuis 1 minute."
+
+        - alert: CnamDashboardHighMemory
+          expr: sum(container_memory_working_set_bytes{pod=~"cnam-dashboard.*", container="cnam-dashboard"}) > 200e6
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Memoire elevee sur CNAM Dashboard"
+            description: "Le dashboard utilise plus de 200 MB de memoire depuis 2 minutes."
