@@ -5,10 +5,11 @@ on:
   push:
     branches:
       - main
-      - feature/devsecops-database
+      - develop
   pull_request:
     branches:
       - main
+      - develop
 
 permissions:
   contents: read
@@ -17,6 +18,19 @@ jobs:
   quality-and-tests:
     name: Lint, TypeScript, Tests and Build
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - name: Checkout repository
@@ -39,6 +53,11 @@ jobs:
 
       - name: Unit and integration tests
         run: npm test -- --run
+
+      - name: Database integration tests (PostgreSQL + migrations)
+        run: npm run test:db
+        env:
+          DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
 
       - name: Production build
         run: npm run build
