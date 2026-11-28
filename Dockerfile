@@ -8,22 +8,20 @@ RUN npm ci
 
 COPY . .
 
-# Variables publiques Supabase pour Vite
-ARG VITE_SUPABASE_URL
-ARG VITE_SUPABASE_PUBLISHABLE_KEY
-
-ENV VITE_SUPABASE_URL=$VITE_SUPABASE_URL
-ENV VITE_SUPABASE_PUBLISHABLE_KEY=$VITE_SUPABASE_PUBLISHABLE_KEY
-
+# Aucune variable Supabase au build : la configuration est injectée
+# au démarrage du conteneur (ConfigMap/Secret Kubernetes ou .env Compose).
 RUN npm run build
 
 # Étape 2 : servir l'application avec Nginx
-FROM nginx:alpine
+FROM nginx:1.27-alpine
 
 RUN apk upgrade --no-cache
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
+COPY docker/40-runtime-env.sh /docker-entrypoint.d/40-runtime-env.sh
+
+RUN chmod +x /docker-entrypoint.d/40-runtime-env.sh
 
 EXPOSE 80
 
