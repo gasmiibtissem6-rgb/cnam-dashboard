@@ -196,8 +196,7 @@ pipeline {
                                 echo "Construction de l'image Docker..."
 
                                 docker build \
-                                    --build-arg VITE_SUPABASE_URL="$VITE_SUPABASE_URL" \
-                                    --build-arg VITE_SUPABASE_PUBLISHABLE_KEY="$VITE_SUPABASE_PUBLISHABLE_KEY" \
+                                   
                                     -t "cnam-dashboard:$DOCKER_IMAGE_TAG" .
 
                                 echo "Image Docker construite"
