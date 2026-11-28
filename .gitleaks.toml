@@ -1,0 +1,11 @@
+title = "CNAM Dashboard gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Jenkinsfile passes credentials through shell variables injected by Jenkins, not literal secrets"
+targetRules = ["curl-auth-user"]
+condition = "AND"
+paths = ['''Jenkinsfile''']
+regexes = ['''^"?\$\{?[A-Z_]+\}?(:\$\{?[A-Z_]+\}?)?:?"?$''']

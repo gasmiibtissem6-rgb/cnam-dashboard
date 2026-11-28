@@ -1,0 +1,14 @@
+# Trivy exception list — CNAM Dashboard
+#
+# Policy (see docs/security/README.md):
+#   - The pipeline blocks on HIGH and CRITICAL vulnerabilities in the images.
+#   - A CVE may only be listed here through a pull request reviewed by a second
+#     team member, with: the CVE id, the affected package, the justification,
+#     the person who approved it and a review date (max. 30 days).
+#   - Expired entries must be removed or renewed with a new justification.
+#
+# Format:
+#   # <package> | <severity> | <justification> | approved by <name> | review <YYYY-MM-DD>
+#   CVE-XXXX-YYYYY
+#
+# No exception is currently granted.

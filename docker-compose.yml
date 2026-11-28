@@ -1,0 +1,44 @@
+# Local run: copy .env.example to .env, fill in the values, then:
+#   docker compose up -d --build
+services:
+  cnam-dashboard:
+    build: .
+    image: cnam-dashboard:local
+    container_name: cnam-dashboard
+    ports:
+      - "3000:80"
+    environment:
+      SUPABASE_URL: ${SUPABASE_URL:?SUPABASE_URL is required}
+      SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:?SUPABASE_PUBLISHABLE_KEY is required}
+    depends_on:
+      cnam-db:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  cnam-db:
+    build:
+      context: .
+      dockerfile: docker/db/Dockerfile
+    image: cnam-db:local
+    container_name: cnam-db
+    environment:
+      POSTGRES_DB: cnam
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - cnam-db-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d cnam -h 127.0.0.1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  cnam-db-data:

@@ -1,0 +1,79 @@
+# Database tier: PostgreSQL with the CNAM schema (image built from docker/db/Dockerfile).
+# Password comes from the Secret cnam-db-secret, created outside Git (see docs/RUNBOOK.md).
+apiVersion: v1
+kind: Service
+metadata:
+  name: cnam-db
+  labels:
+    app: cnam-db
+spec:
+  clusterIP: None
+  selector:
+    app: cnam-db
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: cnam-db
+  labels:
+    app: cnam-db
+spec:
+  serviceName: cnam-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cnam-db
+  template:
+    metadata:
+      labels:
+        app: cnam-db
+    spec:
+      containers:
+        - name: postgres
+          image: cnam-db:1.0.0
+          imagePullPolicy: Never
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: cnam
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: cnam-db-secret
+                  key: POSTGRES_PASSWORD
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-d", "cnam", "-h", "127.0.0.1"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-d", "cnam", "-h", "127.0.0.1"]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

@@ -52,3 +52,6 @@ next-env.d.ts
 
 # Supabase CLI temporary files
 supabase/.temp/
+
+reports/
+coverage/
