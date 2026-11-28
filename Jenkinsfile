@@ -340,8 +340,150 @@ pipeline {
         }
 
 
-        // Demonstration Nexus SNAPSHOT :
-        // Les etapes Docker et Kubernetes sont volontairement omises.
+        stage('Docker Build') {
+            steps {
+                sh '''
+                    set -eu
+                    docker build -t "$APP_IMAGE:$APP_VERSION" .
+                    docker build -f docker/db/Dockerfile -t "$DB_IMAGE:$APP_VERSION" .
+                '''
+            }
+        }
+
+        stage('Image Scan - Trivy') {
+            steps {
+                sh '''
+                    set -eu
+                    for IMAGE in "$APP_IMAGE" "$DB_IMAGE"; do
+                        trivy image --severity HIGH,CRITICAL --ignorefile .trivyignore \
+                            --format json --output "reports/trivy-$IMAGE.json" \
+                            "$IMAGE:$APP_VERSION"
+                        trivy image --severity HIGH,CRITICAL --ignorefile .trivyignore \
+                            --exit-code 1 \
+                            "$IMAGE:$APP_VERSION"
+                    done
+                '''
+            }
+        }
+
+        stage('Push to Registry') {
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'dockerhub-credentials',
+                    usernameVariable: 'DOCKER_USER',
+                    passwordVariable: 'DOCKER_PASS'
+                )]) {
+                    sh '''
+                        set +x
+                        set -eu
+                        echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
+
+                        for IMAGE in "$APP_IMAGE" "$DB_IMAGE"; do
+                            docker tag "$IMAGE:$APP_VERSION" "$DOCKER_USER/$IMAGE:$APP_VERSION"
+                            docker push "$DOCKER_USER/$IMAGE:$APP_VERSION"
+                        done
+
+                        if [ "$NEXUS_REPO" = "cnam-releases" ]; then
+                            for IMAGE in "$APP_IMAGE" "$DB_IMAGE"; do
+                                docker tag "$IMAGE:$APP_VERSION" "$DOCKER_USER/$IMAGE:latest"
+                                docker push "$DOCKER_USER/$IMAGE:latest"
+                            done
+                        fi
+                    '''
+                }
+            }
+            post {
+                always {
+                    sh 'docker logout || true'
+                }
+            }
+        }
+
+        stage('Deploy Kubernetes') {
+            when {
+                expression { isMainBranch() }
+            }
+            steps {
+                timeout(time: 10, unit: 'MINUTES') {
+                    withCredentials([
+                        string(credentialsId: 'cnam-supabase-publishable-key', variable: 'SUPABASE_PUBLISHABLE_KEY'),
+                        string(credentialsId: 'cnam-db-password', variable: 'POSTGRES_PASSWORD')
+                    ]) {
+                        sh '''
+                            set +x
+                            set -eu
+                            minikube status
+
+                            # Images versionnees chargees dans Minikube (imagePullPolicy: Never)
+                            docker tag "$APP_IMAGE:$APP_VERSION" "$APP_IMAGE:main"
+                            docker tag "$DB_IMAGE:$APP_VERSION" "$DB_IMAGE:1.0.0"
+                            minikube image load "$APP_IMAGE:$APP_VERSION"
+                            minikube image load "$APP_IMAGE:main"
+                            minikube image load "$DB_IMAGE:1.0.0"
+
+                            # Secrets crees depuis les credentials Jenkins (jamais dans Git)
+                            kubectl create secret generic cnam-dashboard-secret \
+                                --from-literal=SUPABASE_PUBLISHABLE_KEY="$SUPABASE_PUBLISHABLE_KEY" \
+                                --dry-run=client -o yaml | kubectl apply -f -
+                            kubectl create secret generic cnam-db-secret \
+                                --from-literal=POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+                                --dry-run=client -o yaml | kubectl apply -f -
+
+                            # Manifests : ConfigMap, Deployment, Service, StatefulSet PostgreSQL
+                            kubectl apply -f k8s/
+
+                            kubectl rollout status statefulset/cnam-db --timeout=180s
+
+                            kubectl set image deployment/cnam-dashboard \
+                                cnam-dashboard="$APP_IMAGE:$APP_VERSION"
+                            kubectl annotate deployment/cnam-dashboard \
+                                kubernetes.io/change-cause="Jenkins build $APP_VERSION" --overwrite
+                            kubectl rollout status deployment/cnam-dashboard --timeout=180s
+
+                            kubectl get pods,svc,statefulset,pvc -o wide
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Smoke Tests') {
+            when {
+                expression { isMainBranch() }
+            }
+            steps {
+                sh '''
+                    set -eu
+                    kubectl port-forward svc/cnam-dashboard 18080:80 > /dev/null 2>&1 &
+                    PF_PID=$!
+                    trap 'kill $PF_PID 2>/dev/null || true' EXIT
+                    sleep 3
+                    URL="http://127.0.0.1:18080"
+
+                    echo "1. Sante de l'application"
+                    curl -fsS --max-time 5 "$URL/healthz" | grep -q "ok"
+
+                    echo "2. Configuration externe injectee (ConfigMap/Secret)"
+                    curl -fsS --max-time 5 "$URL/env.js" | grep -q "SUPABASE_URL"
+
+                    echo "3. Application servie"
+                    curl -fsS --max-time 5 "$URL/" | grep -q '<div id="root">'
+
+                    echo "4. Base de donnees : schema metier present"
+                    TABLES=$(kubectl exec cnam-db-0 -- psql -U postgres -d cnam -tAc \
+                        "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('reimbursements','insured_members','health_providers')")
+                    [ "$TABLES" = "3" ]
+
+                    echo "Smoke tests OK" | tee reports/smoke-tests.txt
+                '''
+            }
+            post {
+                failure {
+                    echo 'Smoke tests en echec : retour a la version precedente'
+                    sh 'kubectl rollout undo deployment/cnam-dashboard && kubectl rollout status deployment/cnam-dashboard --timeout=180s || true'
+                }
+            }
+        }
     }
 
     post {
