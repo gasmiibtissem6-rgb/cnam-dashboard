@@ -38,6 +38,8 @@ Installation sur le Mac Jenkins : `brew install trivy gitleaks dependency-check 
 
 ## 2. Installation initiale (une seule fois)
 
+Automatisée par `./scripts/mac-setup.sh` (outils, Minikube + stockage, dépôts Nexus, supervision). Le détail ci-dessous correspond à ce que fait le script.
+
 ```bash
 minikube start --cpus=4 --memory=6g
 ```
@@ -136,7 +138,7 @@ kubectl get secret -n monitoring monitoring-grafana -o jsonpath="{.data.admin-pa
   kubectl exec -i cnam-db-0 -- psql -U postgres -d cnam < backup-AAAA-MM-JJ.sql
   ```
 - Schéma reproductible à l'identique via `supabase/migrations/` (image `docker/db/Dockerfile`).
-- Dashboard Grafana : `monitoring/grafana-dashboard.json` (réimport : Grafana → Dashboards → Import).
+- Dashboard Grafana : `monitoring/dashboards/cnam-dashboard.json`, provisionné automatiquement par `monitoring/grafana-dashboard-configmap.yaml` (réimport manuel possible : Grafana → Dashboards → Import).
 
 ## 8. Supervision et alertes
 
