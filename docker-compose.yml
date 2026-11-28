@@ -1,0 +1,17 @@
+# Local run: copy .env.example to .env, fill in the values, then:
+#   docker compose up -d --build
+services:
+  cnam-dashboard:
+    build: .
+    image: cnam-dashboard:local
+    container_name: cnam-dashboard
+    ports:
+      - "3000:80"
+    env_file:
+      - .env
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3

@@ -1,0 +1,9 @@
+# Non-sensitive configuration, injected as environment variables.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cnam-dashboard-config
+  labels:
+    app: cnam-dashboard
+data:
+  SUPABASE_URL: "https://lmocoknimijxqegbxbyg.supabase.co"
