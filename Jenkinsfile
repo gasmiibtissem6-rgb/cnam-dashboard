@@ -1,7 +1,7 @@
 
 pipeline {
     agent {
-        label 'docker-agent'
+        label 'docker-mac'
     }
 
     options {
@@ -106,7 +106,7 @@ pipeline {
                 script {
                     def scannerHome = tool 'SonarScanner'
 
-                    withSonarQubeEnv('SonarQube-CNAM') {
+
 
                         sh '''
                             set +x
@@ -147,11 +147,12 @@ pipeline {
                                 "$SCANNER_HOME/bin/sonar-scanner" \
                                     -Dsonar.host.url=http://localhost:9000
                             '''
-                        }
-                    }
-                }
-            }
-        }
+                                                                        } // withEnv
+                    } // withSonarQubeEnv
+                } // withCredentials
+            } // script
+        } // steps
+    } // stage SonarQube Analysis
 
         stage('Quality Gate') {
             steps {
