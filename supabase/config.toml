@@ -1,4 +1,4 @@
-project_id = "uhfecwmylibtorgjeqdm"
+project_id = "mtujiqifuyixuizjbzit"
 
 [functions.send-otp]
 verify_jwt = false
@@ -37,4 +37,25 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.security-login]
+verify_jwt = false
+
+[functions.check-totp-status]
+verify_jwt = false
+
+[functions.setup-totp]
+verify_jwt = false
+
+[functions.verify-totp]
+verify_jwt = false
+
+[functions.reset-totp]
+verify_jwt = false
+
+[functions.reset-totp-admin]
+verify_jwt = false
+
+[functions.create-user]
+verify_jwt = false
+
+[functions.send-registration-decision]
 verify_jwt = false

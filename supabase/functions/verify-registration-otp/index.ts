@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { sendMail } from "../_shared/mailer.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -212,7 +213,6 @@ async function notifyAdmins(
   .filter((email): email is string => Boolean(email)) || [];
     if (adminEmails.length === 0) return;
 
-    const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY");
     const typeLabel = getTypeLabel(requestData.request_type);
     const safeFirstName = escapeHtml(requestData.first_name);
     const safeLastName = escapeHtml(requestData.last_name);
@@ -236,16 +236,12 @@ async function notifyAdmins(
 
     for (const adminEmail of adminEmails) {
       try {
-        await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${RESEND_API_KEY}` },
-          body: JSON.stringify({
-            from: "CNAM <onboarding@resend.dev>",
-            to: [adminEmail],
-            subject: `📝 Demande ${typeLabel} — ${safeFirstName} ${safeLastName}`,
-            html: htmlContent,
-          }),
+        const { error: sendError } = await sendMail({
+          to: adminEmail,
+          subject: `📝 Demande ${typeLabel} — ${safeFirstName} ${safeLastName}`,
+          html: htmlContent,
         });
+        if (sendError) console.error(`Failed to notify ${adminEmail}:`, sendError);
       } catch (e) { console.error(`Failed to notify ${adminEmail}:`, e); }
     }
   } catch (e) { console.error("Error notifying admins:", e); }
