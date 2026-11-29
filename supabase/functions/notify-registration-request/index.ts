@@ -1,7 +1,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY");
+import { sendMail } from "../_shared/mailer.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -163,21 +163,14 @@ const handler = async (req: Request): Promise<Response> => {
     // Send email to all admins using fetch
     for (const adminEmail of adminEmails) {
       try {
-        const emailResponse = await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${RESEND_API_KEY}`,
-          },
-          body: JSON.stringify({
-            from: "CNAM <onboarding@resend.dev>",
-            to: [adminEmail],
-            subject: `📝 Nouvelle demande d'inscription - ${safeFirstName} ${safeLastName}`,
-            html: htmlContent,
-          }),
+        const { error: sendError } = await sendMail({
+          to: adminEmail,
+          subject: `📝 Nouvelle demande d'inscription - ${safeFirstName} ${safeLastName}`,
+          html: htmlContent,
         });
 
-        const emailResult = await emailResponse.json();
+        const emailResponse = { ok: !sendError };
+        const emailResult = sendError ? { error: sendError.message } : { sent: true };
         console.log(`Email sent to ${adminEmail}:`, emailResult);
 
         // Log the email

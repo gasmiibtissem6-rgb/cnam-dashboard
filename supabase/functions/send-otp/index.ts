@@ -1,8 +1,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { Resend } from "https://esm.sh/resend@2.0.0";
+import { sendMail } from "../_shared/mailer.ts";
 
-const resend = new Resend(Deno.env.get("RESEND_API_KEY"));
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -91,9 +90,8 @@ serve(async (req: Request): Promise<Response> => {
     }
 
     // Send OTP via email
-    const { error: emailError } = await resend.emails.send({
-      from: "CNAM Sécurité <onboarding@resend.dev>",
-      to: [userEmail as string],
+    const { error: emailError } = await sendMail({
+      to: userEmail as string,
       subject: "🔐 Code de vérification 2FA - CNAM",
       html: `
         <!DOCTYPE html>

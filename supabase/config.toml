@@ -1,4 +1,4 @@
-project_id = "uhfecwmylibtorgjeqdm"
+project_id = "mtujiqifuyixuizjbzit"
 
 [functions.send-otp]
 verify_jwt = false

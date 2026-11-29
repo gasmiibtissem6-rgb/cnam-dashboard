@@ -1,8 +1,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { Resend } from "https://esm.sh/resend@2.0.0";
+import { sendMail } from "../_shared/mailer.ts";
 
-const resend = new Resend(Deno.env.get("RESEND_API_KEY"));
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -232,12 +231,12 @@ serve(async (req: Request): Promise<Response> => {
     // Send emails to all admins
     const emailPromises = recipientProfiles.map(async (profile) => {
       try {
-        const result = await resend.emails.send({
-          from: "CNAM Sécurité <onboarding@resend.dev>",
-          to: [profile.email],
+        const result = await sendMail({
+          to: profile.email,
           subject: `${eventInfo.icon} [${severityInfo.label.toUpperCase()}] ${eventInfo.label} - CNAM`,
           html: emailHtml,
         });
+        if (result.error) throw result.error;
 
         // Log email
         await supabaseAdmin.from("email_logs").insert({
