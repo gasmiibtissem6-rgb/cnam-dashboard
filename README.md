@@ -27,7 +27,10 @@ docker/db/Dockerfile        Image PostgreSQL avec le schéma (supabase/migration
 docker-compose.yml          Exécution locale (application + base)
 .trivyignore                Exceptions Trivy justifiées (procédure dans docs/security)
 k8s/                        Manifests Kubernetes (k8s/examples = modèles, non appliqués)
-monitoring/                 ServiceMonitor, règles d'alerte, dashboard Grafana
+monitoring/                 ServiceMonitor, règles d'alerte, dashboard Grafana provisionné
+monitoring/helm/values.yaml Valeurs Helm de kube-prometheus-stack (ressources)
+monitoring/grafana/         Export du dashboard DevSecOps
+scripts/mac-setup.sh        Installation du poste Jenkins/Minikube (macOS)
 src/test/                   Tests unitaires et d'intégration UI
 tests/db/                   Tests d'intégration base de données
 docs/RUNBOOK.md             Installation, exploitation, diagnostic, rollback
