@@ -1,0 +1,184 @@
+diff --git a/Dockerfile b/Dockerfile
+index e6ea95f..34f0ef0 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -12,17 +12,22 @@ COPY . .
+ # au démarrage du conteneur (ConfigMap/Secret Kubernetes ou .env Compose).
+ RUN npm run build
+ 
+-# Étape 2 : servir l'application avec Nginx
+-FROM nginx:1.27-alpine
++# Étape 2 : servir l'application avec Nginx, sans privilèges root
++# (image officielle nginx-unprivileged : utilisateur nginx, UID 101, port 8080)
++FROM nginxinc/nginx-unprivileged:1.27-alpine
+ 
++USER root
+ RUN apk upgrade --no-cache
+ 
+ COPY nginx.conf /etc/nginx/conf.d/default.conf
+-COPY --from=build /app/dist /usr/share/nginx/html
+-COPY docker/40-runtime-env.sh /docker-entrypoint.d/40-runtime-env.sh
++COPY --from=build --chown=101:101 /app/dist /usr/share/nginx/html
++COPY --chmod=755 docker/40-runtime-env.sh /docker-entrypoint.d/40-runtime-env.sh
+ 
+-RUN chmod +x /docker-entrypoint.d/40-runtime-env.sh
++# env.js est généré au démarrage : le dossier web doit appartenir à l'utilisateur non root
++RUN chown -R 101:101 /usr/share/nginx/html
+ 
+-EXPOSE 80
++USER 101
++
++EXPOSE 8080
+ 
+ CMD ["nginx", "-g", "daemon off;"]
+diff --git a/Jenkinsfile b/Jenkinsfile
+index cac5084..842865b 100644
+--- a/Jenkinsfile
++++ b/Jenkinsfile
+@@ -385,8 +385,10 @@ pipeline {
+ 
+                         if [ "$NEXUS_REPO" = "cnam-releases" ]; then
+                             for IMAGE in "$APP_IMAGE" "$DB_IMAGE"; do
+-                                docker tag "$IMAGE:$APP_VERSION" "$DOCKER_USER/$IMAGE:latest"
+-                                docker push "$DOCKER_USER/$IMAGE:latest"
++                                for TAG in "main-$BUILD_NUMBER" latest; do
++                                    docker tag "$IMAGE:$APP_VERSION" "$DOCKER_USER/$IMAGE:$TAG"
++                                    docker push "$DOCKER_USER/$IMAGE:$TAG"
++                                done
+                             done
+                         fi
+                     '''
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 0dbcb72..649694f 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -6,7 +6,7 @@ services:
+     image: cnam-dashboard:local
+     container_name: cnam-dashboard
+     ports:
+-      - "3000:80"
++      - "3000:8080"
+     environment:
+       SUPABASE_URL: ${SUPABASE_URL:?SUPABASE_URL is required}
+       SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:?SUPABASE_PUBLISHABLE_KEY is required}
+@@ -16,7 +16,7 @@ services:
+         condition: service_healthy
+     restart: unless-stopped
+     healthcheck:
+-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
++      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+       interval: 15s
+       timeout: 3s
+       retries: 3
+diff --git a/k8s/deployment.yaml b/k8s/deployment.yaml
+index c380904..939f31f 100644
+--- a/k8s/deployment.yaml
++++ b/k8s/deployment.yaml
+@@ -20,12 +20,18 @@ spec:
+       labels:
+         app: cnam-dashboard
+     spec:
++      # Pod hardening: no root, default seccomp profile, no service account token
++      automountServiceAccountToken: false
++      securityContext:
++        runAsNonRoot: true
++        seccompProfile:
++          type: RuntimeDefault
+       containers:
+         - name: cnam-dashboard
+           image: cnam-dashboard:main
+           imagePullPolicy: Never
+           ports:
+-            - containerPort: 80
++            - containerPort: 8080
+           envFrom:
+             - configMapRef:
+                 name: cnam-dashboard-config
+@@ -34,15 +40,21 @@ spec:
+           readinessProbe:
+             httpGet:
+               path: /healthz
+-              port: 80
++              port: 8080
+             initialDelaySeconds: 3
+             periodSeconds: 10
+           livenessProbe:
+             httpGet:
+               path: /healthz
+-              port: 80
++              port: 8080
+             initialDelaySeconds: 10
+             periodSeconds: 20
++          securityContext:
++            runAsUser: 101
++            runAsGroup: 101
++            allowPrivilegeEscalation: false
++            capabilities:
++              drop: ["ALL"]
+           resources:
+             requests:
+               cpu: 50m
+@@ -58,6 +70,13 @@ spec:
+           ports:
+             - name: metrics
+               containerPort: 9113
++          securityContext:
++            runAsUser: 65534
++            runAsGroup: 65534
++            allowPrivilegeEscalation: false
++            readOnlyRootFilesystem: true
++            capabilities:
++              drop: ["ALL"]
+           resources:
+             requests:
+               cpu: 10m
+diff --git a/k8s/postgres.yaml b/k8s/postgres.yaml
+index 64af027..77ac414 100644
+--- a/k8s/postgres.yaml
++++ b/k8s/postgres.yaml
+@@ -32,6 +32,10 @@ spec:
+       labels:
+         app: cnam-db
+     spec:
++      automountServiceAccountToken: false
++      securityContext:
++        seccompProfile:
++          type: RuntimeDefault
+       containers:
+         - name: postgres
+           image: cnam-db:1.0.0
+@@ -52,6 +56,10 @@ spec:
+           volumeMounts:
+             - name: data
+               mountPath: /var/lib/postgresql/data
++          # The entrypoint starts as root only to prepare the data directory,
++          # then runs PostgreSQL as the unprivileged "postgres" user.
++          securityContext:
++            allowPrivilegeEscalation: false
+           readinessProbe:
+             exec:
+               command: ["pg_isready", "-U", "postgres", "-d", "cnam", "-h", "127.0.0.1"]
+diff --git a/k8s/service.yaml b/k8s/service.yaml
+index 2867ba2..c7ee6b8 100644
+--- a/k8s/service.yaml
++++ b/k8s/service.yaml
+@@ -11,7 +11,7 @@ spec:
+   ports:
+     - name: http
+       port: 80
+-      targetPort: 80
++      targetPort: 8080
+       nodePort: 30080
+       protocol: TCP
+     - name: metrics
+diff --git a/nginx.conf b/nginx.conf
+index e9d48ff..2155222 100644
+--- a/nginx.conf
++++ b/nginx.conf
+@@ -1,5 +1,5 @@
+ server {
+-    listen 80;
++    listen 8080;
+     server_name localhost;
+ 
+     root /usr/share/nginx/html;

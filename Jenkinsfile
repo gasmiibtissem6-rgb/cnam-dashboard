@@ -385,8 +385,10 @@ pipeline {
 
                         if [ "$NEXUS_REPO" = "cnam-releases" ]; then
                             for IMAGE in "$APP_IMAGE" "$DB_IMAGE"; do
-                                docker tag "$IMAGE:$APP_VERSION" "$DOCKER_USER/$IMAGE:latest"
-                                docker push "$DOCKER_USER/$IMAGE:latest"
+                                for TAG in "main-$BUILD_NUMBER" latest; do
+                                    docker tag "$IMAGE:$APP_VERSION" "$DOCKER_USER/$IMAGE:$TAG"
+                                    docker push "$DOCKER_USER/$IMAGE:$TAG"
+                                done
                             done
                         fi
                     '''

@@ -32,6 +32,10 @@ spec:
       labels:
         app: cnam-db
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgres
           image: cnam-db:1.0.0
@@ -52,6 +56,10 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+          # The entrypoint starts as root only to prepare the data directory,
+          # then runs PostgreSQL as the unprivileged "postgres" user.
+          securityContext:
+            allowPrivilegeEscalation: false
           readinessProbe:
             exec:
               command: ["pg_isready", "-U", "postgres", "-d", "cnam", "-h", "127.0.0.1"]
