@@ -72,7 +72,7 @@ step "4/4 Supervision (kube-prometheus-stack + regles CNAM + dashboard)"
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null 2>&1 || true
 helm repo update >/dev/null
 helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
-  -n monitoring --create-namespace --wait --timeout 10m
+  -n monitoring --create-namespace -f monitoring/helm/values.yaml --wait --timeout 10m
 kubectl apply -f monitoring/
 ok "Prometheus, Grafana, Alertmanager, ServiceMonitor, alertes et dashboard installes"
 

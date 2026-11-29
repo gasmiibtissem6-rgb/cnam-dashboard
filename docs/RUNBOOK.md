@@ -9,7 +9,7 @@
 | Minikube | 1.33+ | Cluster local |
 | kubectl | 1.30+ | Déploiement |
 | Helm | 3.x | Supervision |
-| Jenkins | LTS, agent `docker-agent` | CI/CD |
+| Jenkins | LTS, agent étiqueté `docker-mac` | CI/CD |
 | SonarQube | `http://localhost:9000` | Qualité |
 | Nexus | `http://localhost:8082` | Artéfacts |
 | Trivy | 0.5x | Scan d'image |
@@ -27,7 +27,8 @@ Installation sur le Mac Jenkins : `brew install trivy gitleaks dependency-check 
 | `cnam-supabase-publishable-key` | Secret text | Création du Secret Kubernetes |
 | `cnam-db-password` | Secret text | Secret Kubernetes de la base PostgreSQL |
 | `nvd-api-key` | Secret text | OWASP Dependency-Check (clé gratuite sur nvd.nist.gov) |
-| Serveur `SonarQube-CNAM` | Token Sonar | Analyse + Quality Gate |
+| `sonar-token-cnam` | Secret text | Token SonarQube (analyse + Quality Gate) |
+| Serveur `SonarQube-CNAM` | Configuration SonarQube Jenkins | URL du serveur |
 
 ### Dépôts Nexus (type *raw hosted*)
 
@@ -56,8 +57,9 @@ Supervision :
 ```bash
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
 helm repo update
-helm install monitoring prometheus-community/kube-prometheus-stack -n monitoring --create-namespace
-kubectl apply -f monitoring/
+helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
+  -n monitoring --create-namespace -f monitoring/helm/values.yaml
+kubectl apply -f monitoring/   # ServiceMonitor, alertes, dashboard (les sous-dossiers ne sont pas appliqués)
 ```
 
 ## 3. Déploiement
@@ -138,7 +140,7 @@ kubectl get secret -n monitoring monitoring-grafana -o jsonpath="{.data.admin-pa
   kubectl exec -i cnam-db-0 -- psql -U postgres -d cnam < backup-AAAA-MM-JJ.sql
   ```
 - Schéma reproductible à l'identique via `supabase/migrations/` (image `docker/db/Dockerfile`).
-- Dashboard Grafana : `monitoring/dashboards/cnam-dashboard.json`, provisionné automatiquement par `monitoring/grafana-dashboard-configmap.yaml` (réimport manuel possible : Grafana → Dashboards → Import).
+- Dashboards Grafana : `monitoring/dashboards/cnam-dashboard.json` (application, provisionné automatiquement) et `monitoring/grafana/cnam-devsecops-dashboard.json` (export de la supervision DevSecOps) ;, provisionné automatiquement par `monitoring/grafana-dashboard-configmap.yaml` (réimport manuel possible : Grafana → Dashboards → Import).
 
 ## 8. Supervision et alertes
 
