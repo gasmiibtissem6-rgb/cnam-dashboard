@@ -9,7 +9,8 @@ set -eu
 cat > /usr/share/nginx/html/env.js <<JS
 window.__ENV__ = {
   SUPABASE_URL: "${SUPABASE_URL}",
-  SUPABASE_PUBLISHABLE_KEY: "${SUPABASE_PUBLISHABLE_KEY}"
+  SUPABASE_PUBLISHABLE_KEY: "${SUPABASE_PUBLISHABLE_KEY}",
+  ENABLE_2FA: "${ENABLE_2FA:-true}"
 };
 JS
 

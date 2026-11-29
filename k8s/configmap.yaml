@@ -6,4 +6,6 @@ metadata:
   labels:
     app: cnam-dashboard
 data:
-    SUPABASE_URL: "https://mtujiqifuyixuizjbzit.supabase.co"
+  SUPABASE_URL: "https://mtujiqifuyixuizjbzit.supabase.co"
+  # "false" disables the 2FA step at login (demo only)
+  ENABLE_2FA: "false"

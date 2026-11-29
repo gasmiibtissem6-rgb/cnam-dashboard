@@ -33,7 +33,15 @@ serve(async (req: Request): Promise<Response> => {
     );
 
     const token = authHeader.replace("Bearer ", "");
-    const { data: claimsData, error: claimsError } = await supabase.auth.getClaims(token);
+    // Validate the token with Supabase Auth (works with legacy and new JWT signing keys)
+    const authAdmin = createClient(
+      Deno.env.get("SUPABASE_URL")!,
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
+    );
+    const { data: authData, error: claimsError } = await authAdmin.auth.getUser(token);
+    const claimsData = authData?.user
+      ? { claims: { sub: authData.user.id, email: authData.user.email } }
+      : null;
 
     if (claimsError || !claimsData?.claims) {
       return new Response(

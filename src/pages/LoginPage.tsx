@@ -155,6 +155,25 @@ useEffect(() => {
 
     const { requires2FA, shouldShowPasswordChange } = await checkUserSecurityStatus(currentUser.id);
 
+    // 2FA can be turned off per environment (enabled by default):
+    // ENABLE_2FA=false at container start (ConfigMap / compose) or VITE_ENABLE_2FA=false in dev.
+    const twoFactorSetting = window.__ENV__?.ENABLE_2FA || import.meta.env.VITE_ENABLE_2FA;
+    const twoFactorEnabled = twoFactorSetting !== "false";
+
+    if (!twoFactorEnabled) {
+      sessionStorage.setItem("mfa_verified", "true");
+      setIsSubmitting(false);
+
+      if (shouldShowPasswordChange) {
+        setShowForcePasswordChange(true);
+        return;
+      }
+
+      setPendingSecurityCheck(false);
+      await logSecurityEvent("login_success", "low", { email, mfa: "disabled_by_config" });
+      return;
+    }
+
     setNeedsPasswordChangeAfter2FA(shouldShowPasswordChange);
     setShow2FA(true);
     setIsSubmitting(false);
