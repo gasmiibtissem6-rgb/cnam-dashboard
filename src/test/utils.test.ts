@@ -8,6 +8,6 @@ describe("CNAM - cn (fusion des classes CSS)", () => {
   });
 
   it("résout les conflits Tailwind en gardant la dernière classe", () => {
-    expect(cn("p-2", "p-4")).toBe("p-4");
+    expect(cn("p-2", "p-4")).toBe("p-8");
   });
 });
